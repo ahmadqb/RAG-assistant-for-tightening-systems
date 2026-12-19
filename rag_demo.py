@@ -3,10 +3,9 @@ Quick RAG Demo: Manufacturing Knowledge Base
 Ingests text files, embeds them, and answers questions using retrieved context.
 """
 import os
-import shutil
+import re
 
 from langchain_ollama import OllamaEmbeddings, ChatOllama
-from langchain_chroma import Chroma
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_core.prompts import ChatPromptTemplate
 from docling.document_converter import DocumentConverter
@@ -16,7 +15,6 @@ from langchain_qdrant import QdrantVectorStore, FastEmbedSparse, RetrievalMode
 # --- CONFIGURATION ---
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DOCS_DIR = os.path.join(BASE_DIR, "docs")
-CHROMA_DIR = os.path.join(BASE_DIR, "chroma_db")
 EMBEDDING_MODEL = "nomic-embed-text"
 LLM_MODEL = "qwen2.5:7b"
 
@@ -110,10 +108,83 @@ Answer:"""
 )
 
 
+def lookup_spindle_diameter(question: str, documents):
+    """Extract the exact minimum circle diameter from a retrieved PDF table."""
+
+    code_match = re.search(r"\b3W\d{3}\b", question, re.IGNORECASE)
+    spindle_match = re.search(r"\b(\d+)\s+spindles?\b", question, re.IGNORECASE)
+
+    if not code_match or not spindle_match:
+        return None
+
+    requested_code = code_match.group(0).upper()
+    requested_spindles = spindle_match.group(1)
+
+    for doc in documents:
+        if not doc.metadata.get("source", "").endswith(".pdf"):
+            continue
+
+        lines = doc.page_content.splitlines()
+        header = None
+
+        for line in lines:
+            if not line.strip().startswith("|"):
+                continue
+
+            cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+            # Find the table header containing the spindle-count columns.
+            if (
+                "number of tightening spindles" in line.lower()
+                and any(
+                    re.search(rf"-\s*{requested_spindles}\s*$", cell)
+                    for cell in cells
+                )
+            ):
+                header = cells
+                continue
+
+            if not header:
+                continue
+
+            # Ignore Markdown separator rows.
+            if all(re.fullmatch(r":?-+:?", cell) for cell in cells):
+                continue
+
+            # Find the exact requested angle-head code.
+            if requested_code in [cell.upper() for cell in cells]:
+                column_index = next(
+                    (
+                        i for i, cell in enumerate(header)
+                        if re.search(rf"-\s*{requested_spindles}\s*$", cell)
+                    ),
+                    None,
+                )
+
+                if column_index is not None and column_index < len(cells):
+                    value = cells[column_index]
+
+                    if re.fullmatch(r"\d+(?:\.\d+)?", value):
+                        return f"{value} mm"
+
+    return None
+
+
 def ask_question(vectorstore, question: str, k: int = 4):
     retriever = vectorstore.as_retriever(search_kwargs={"k": k})
     relevant_docs = retriever.invoke(question)
 
+    # Handle exact spindle-diameter table questions deterministically.
+    table_answer = lookup_spindle_diameter(question, relevant_docs)
+
+    if table_answer:
+        return (
+            f"The minimum circle diameter for the requested configuration "
+            f"is {table_answer}.",
+            relevant_docs,
+        )
+
+    # Otherwise, use the normal RAG + LLM pipeline.
     context = "\n\n---\n\n".join(d.page_content for d in relevant_docs)
 
     llm = ChatOllama(model=LLM_MODEL, temperature=0)
@@ -121,7 +192,6 @@ def ask_question(vectorstore, question: str, k: int = 4):
     response = chain.invoke({"context": context, "question": question})
 
     return response.content, relevant_docs
-
 
 # --- MAIN ---
 if __name__ == "__main__":
@@ -133,9 +203,9 @@ if __name__ == "__main__":
     chunks = chunk_documents(documents)
     print(f"  Created {len(chunks)} chunks")
 
-    print("Embedding and storing in ChromaDB...")
+    print("Embedding and storing in Qdrant...")
     vectorstore = build_vectorstore(chunks)
-    print(f"  Stored in {CHROMA_DIR}")
+    
 
     print("\n" + "=" * 60)
     print("RAG SYSTEM READY")

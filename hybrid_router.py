@@ -3,12 +3,12 @@ Hybrid router: sends each question to either the SQL agent (live data)
 or the RAG system (documentation).
 """
 from langchain_ollama import OllamaEmbeddings, ChatOllama
-from langchain_chroma import Chroma
 from langchain_core.prompts import ChatPromptTemplate
-from data_agent import run_data_agent
-
-from rag_demo import CHROMA_DIR, EMBEDDING_MODEL, LLM_MODEL, ask_question
 from langchain_qdrant import QdrantVectorStore, FastEmbedSparse, RetrievalMode
+
+
+from rag_demo import EMBEDDING_MODEL, LLM_MODEL, ask_question
+
 
 
 # --- LOAD THE EXISTING VECTORSTORE (no rebuild) ---
@@ -25,24 +25,27 @@ def load_vectorstore():
 
 
 
-def run_sql_agent(question: str) -> str:
+def run_data_agent_func(question: str) -> str:
     try:
+        from data_agent import run_data_agent
         return run_data_agent(question)
     except Exception as e:
-        return f"Data agent error (is the API running at API_URL?): {e}"
+        return f"Data agent error check restAPI is running: {e}"
 
 
 # --- ROUTER ---
 ROUTER_PROMPT = ChatPromptTemplate.from_template(
     """Classify the user's question into exactly one category.
 
-SQL: asks about live machine data: current status, torque values, which machines exist,
-     or error counts and summaries across machines.
-DOCS: asks about manuals, error code meanings, repair procedures, safety rules,
-      PPE, lockout/tagout, written incident reports, or product catalog data such as
-      component specs, order numbers, torque ratings, dimensions and weights.
+DATA: asks about live machine data: current status, torque values,
+      machine lists, cycle counts, or error counts and summaries.
 
-Reply with only one word: SQL or DOCS.
+DOCS: asks about manuals, error code meanings, repair procedures,
+      safety rules, PPE, lockout/tagout, incident reports, or
+      product catalog data such as component specifications,
+      order numbers, torque ratings, dimensions and weights.
+
+Reply with only one word: DATA or DOCS.
 
 Question: {question}
 Category:"""
@@ -52,13 +55,13 @@ Category:"""
 def route_question(question: str) -> str:
     llm = ChatOllama(model=LLM_MODEL, temperature=0)
     result = (ROUTER_PROMPT | llm).invoke({"question": question}).content.strip().upper()
-    return "SQL" if "SQL" in result else "DOCS"
+    return "DATA" if "DATA" in result else "DOCS"
 
 
 def answer(vectorstore, question: str):
     route = route_question(question)
-    if route == "SQL":
-        return route, run_sql_agent(question), []
+    if route == "DATA":
+        return route, run_data_agent_func(question), []
     text, docs = ask_question(vectorstore, question)
     return route, text, docs
 

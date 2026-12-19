@@ -3,7 +3,6 @@ venv/
 .venv/
 qdrant_storage/
 qdrant_db/
-chroma_db/
 __pycache__/
 .env
 .vscode/

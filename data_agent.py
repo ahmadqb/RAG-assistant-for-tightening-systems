@@ -5,7 +5,7 @@ import sys
 import requests
 from langchain.tools import tool
 from langchain_ollama import ChatOllama
-from langgraph.prebuilt import create_react_agent
+from langchain.agents import create_agent
 
 # Inside Docker Compose the service name "api" is used.
 # For local runs: set API_URL=http://localhost:8000
@@ -83,7 +83,7 @@ llm = ChatOllama(model="llama3.2", temperature=0)
 # 3. BUILD THE AGENT (using langgraph)
 
 tools = [check_machine_status, get_all_machines, get_error_summary, get_fleet_status]
-agent = create_react_agent(llm, tools)
+agent = create_agent(model=llm, tools=tools)
 
 
 
